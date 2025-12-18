@@ -1,24 +1,44 @@
 #include "../include/Map.hh"
 
+#include <algorithm>
 #include <fstream>
-#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_set>
+#include <string_view>
 
 namespace {
-char tileSymbol(TileType type) {
-	switch (type) {
-		case TileType::GRASS: return '.';
-		case TileType::BLOCK: return '#';
-		case TileType::WATER: return '~';
-		case TileType::DEEPWATER: return '+';
-		case TileType::POKEMON: return 'P';
-		case TileType::CAVERN: return 'C';
-		case TileType::END: return 'E';
-		default: return '?';
+constexpr std::string_view kEmojiGrass = "🌿";
+constexpr std::string_view kEmojiBlock = "🧱";
+constexpr std::string_view kEmojiWater = "🌊";
+constexpr std::string_view kEmojiDeepWater = "🌀";
+constexpr std::string_view kEmojiCavern = "🕳";
+constexpr std::string_view kEmojiEnd = "🏁";
+constexpr std::string_view kEmojiPokemonFallback = "🐾";
+constexpr std::string_view kEmojiPlayer = "🙂";
+constexpr std::string_view kEmojiPath = "👣";
+constexpr std::string_view kEmojiUnknown = "❓";
+
+constexpr std::string_view kPokemonEmojis[] = {
+    "🐛", "🦋", "🐍", "🐢", "🐸", "🦇", "🦂", "🐙", "🦀", "🐠",
+    "🦈", "🦅", "🐺", "🦊", "🐰", "🐱", "🐶", "🐵", "🦁", "🐯",
+    "🦓", "🐴", "🐮", "🐷", "🐭", "🐹", "🦄", "🦉", "🦖", "🦕",
+};
+
+constexpr size_t kPokemonEmojiCount = sizeof(kPokemonEmojis) / sizeof(kPokemonEmojis[0]);
+
+std::string_view tileEmoji(const Tile& tile) {
+	switch (tile.type) {
+		case TileType::GRASS: return kEmojiGrass;
+		case TileType::BLOCK: return kEmojiBlock;
+		case TileType::WATER: return kEmojiWater;
+		case TileType::DEEPWATER: return kEmojiDeepWater;
+		case TileType::POKEMON: return !tile.content.empty() ? std::string_view(tile.content) : kEmojiPokemonFallback;
+		case TileType::CAVERN: return kEmojiCavern;
+		case TileType::END: return kEmojiEnd;
+		default: return kEmojiUnknown;
 	}
 }
 
@@ -28,23 +48,26 @@ void printXAxis(int width) {
 	// dizaines (vide pour 0..9, puis 1 pour 10..19, etc.)
 	std::cout << "   ";
 	for (int x = 0; x < width; ++x) {
-		if (x < 10) std::cout << "  ";
-		else std::cout << std::setw(2) << (x / 10);
+		if (x < 10) std::cout << "   ";
+		else std::cout << " " << (x / 10) << " ";
 	}
 	std::cout << "\n";
 
 	// unités (0..9)
 	std::cout << "   ";
 	for (int x = 0; x < width; ++x) {
-		std::cout << std::setw(2) << (x % 10);
+		std::cout << " " << (x % 10) << " ";
 	}
 	std::cout << "\n";
 }
 
 void printLegend() {
 	std::cout << "\nLégende :\n"
-	          << "  . : GRASS     # : BLOCK     ~ : WATER     + : DEEPWATER\n"
-	          << "  P : POKEMON   C : CAVERN    E : END\n";
+	          << "  " << kEmojiGrass << " : HERBE   " << kEmojiBlock << " : MUR   " << kEmojiWater << " : EAU   "
+	          << kEmojiDeepWater << " : PROFOND\n"
+	          << "  " << kEmojiCavern << " : CAVERNE   " << kEmojiEnd << " : SORTIE   " << kEmojiPlayer
+	          << " : JOUEUR   " << kEmojiPath << " : CHEMIN\n"
+	          << "  🐾 : POKÉMON (un emoji différent par case)\n";
 }
 } // namespace
 
@@ -86,6 +109,21 @@ Map::Map(const std::string &filepath) {
 			}
 		}
 	}
+
+	std::vector<Position> pokemonPositions;
+	for (int y = 0; y < getHeight(); ++y) {
+		for (int x = 0; x < getWidth(); ++x) {
+			if (grid[y][x].type == TileType::POKEMON) {
+				pokemonPositions.push_back(Position{x, y});
+			}
+		}
+	}
+
+	std::sort(pokemonPositions.begin(), pokemonPositions.end());
+	for (size_t i = 0; i < pokemonPositions.size(); ++i) {
+		const Position& pos = pokemonPositions[i];
+		grid[pos.y][pos.x].content = std::string(kPokemonEmojis[i % kPokemonEmojiCount]);
+	}
 }
 
 const Tile &Map::getTile(int x, int y) const { return grid[y][x]; }
@@ -109,7 +147,7 @@ void Map::print(bool showLegend) const {
 	for (int y = 0; y < getHeight(); ++y) {
 		std::cout << std::setw(2) << y << " ";
 		for (int x = 0; x < getWidth(); ++x) {
-			std::cout << std::setw(2) << tileSymbol(grid[y][x].type);
+			std::cout << tileEmoji(grid[y][x]) << " ";
 		}
 		std::cout << "\n";
 	}
@@ -117,24 +155,25 @@ void Map::print(bool showLegend) const {
 	if (showLegend) printLegend();
 }
 
-void Map::printWithPath(const std::vector<Position> &path, bool showLegend) const {
-	std::unordered_set<std::pair<int, int>, std::function<size_t(const std::pair<int, int> &)>> pathSet(
-	    0, [](const std::pair<int, int> &p) { return std::hash<int>()(p.first) ^ (std::hash<int>()(p.second) << 1); });
-
-	for (const auto &pos : path) {
-		pathSet.insert({pos.x, pos.y});
-	}
+void Map::printWithPath(const std::vector<Position> &path, bool showLegend, const Position *playerPos) const {
+	std::unordered_set<Position> pathSet;
+	pathSet.reserve(path.size());
+	for (const auto& pos : path) pathSet.insert(pos);
 
 	printXAxis(getWidth());
 
 	for (int y = 0; y < getHeight(); ++y) {
 		std::cout << std::setw(2) << y << " ";
 		for (int x = 0; x < getWidth(); ++x) {
-			if (pathSet.count({x, y})) {
-				std::cout << std::setw(2) << 'X';
+			if (playerPos && playerPos->x == x && playerPos->y == y) {
+				std::cout << kEmojiPlayer << " ";
 				continue;
 			}
-			std::cout << std::setw(2) << tileSymbol(grid[y][x].type);
+			if (pathSet.count(Position{x, y})) {
+				std::cout << kEmojiPath << " ";
+				continue;
+			}
+			std::cout << tileEmoji(grid[y][x]) << " ";
 		}
 		std::cout << "\n";
 	}
@@ -166,4 +205,5 @@ void Map::setTileType(int x, int y, TileType type) {
 		throw std::out_of_range("Map::setTileType : coordonnées hors limites");
 	}
 	grid[y][x].type = type;
+	if (type != TileType::POKEMON) grid[y][x].content.clear();
 }

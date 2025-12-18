@@ -6,7 +6,7 @@ Player::Player(int startX, int startY) : x(startX), y(startY), state(PlayerState
 void Player::move(const std::string &direction) {
 
 
-	if (direction == "U") this->y += 1;
+	if (direction == "U") this->y -= 1;
 	else if (direction == "D") this->y += 1;
 	else if (direction == "L") this->x -= 1;
 	else if (direction == "R") this->x += 1;

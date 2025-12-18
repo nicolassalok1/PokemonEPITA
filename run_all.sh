@@ -9,6 +9,8 @@ set -euo pipefail
 #   NO_COLOR=1          : disable colors
 #   SERVER_IP=127.0.0.1 : dummy server IP
 #   SERVER_PORT=8080    : dummy server port (must match epifight args)
+#   SERVER_VERBOSE=1    : show server logs in terminal
+#   SERVER_LOG=...      : server log file (default: build/epifight_dummy_server.log)
 # ------------------------------------------------------------------------------
 
 SERVER_SCRIPT="${SERVER_SCRIPT:-epifight_dummy_server.py}"
@@ -19,6 +21,8 @@ EPICATCH_EXEC="${EPICATCH_EXEC:-epicatch/epicatch}"
 EPIFIGHT_EXEC="${EPIFIGHT_EXEC:-epifight/epifight}"
 
 VERBOSE="${VERBOSE:-0}"
+SERVER_VERBOSE="${SERVER_VERBOSE:-0}"
+SERVER_LOG="${SERVER_LOG:-build/epifight_dummy_server.log}"
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
   _BOLD=$'\033[1m'
@@ -49,9 +53,13 @@ trap cleanup EXIT INT TERM
 
 step "Compilation"
 if [[ "${VERBOSE}" == "1" ]]; then
+  make -C epicatch clean --no-print-directory
+  make -C epifight clean --no-print-directory
   make -C epicatch --no-print-directory
   make -C epifight --no-print-directory
 else
+  make -C epicatch clean --no-print-directory -s
+  make -C epifight clean --no-print-directory -s
   make -C epicatch --no-print-directory -s
   make -C epifight --no-print-directory -s
 fi
@@ -70,13 +78,19 @@ ok "Binaires prêts"
 
 step "Serveur Epifight (dummy)"
 info "Démarrage sur ${SERVER_IP}:${SERVER_PORT} (${SERVER_SCRIPT})"
-python3 "${SERVER_SCRIPT}" --host "${SERVER_IP}" --port "${SERVER_PORT}" &
+if [[ "${SERVER_VERBOSE}" == "1" ]]; then
+  python3 "${SERVER_SCRIPT}" --host "${SERVER_IP}" --port "${SERVER_PORT}" &
+else
+  mkdir -p "$(dirname "${SERVER_LOG}")"
+  python3 "${SERVER_SCRIPT}" --host "${SERVER_IP}" --port "${SERVER_PORT}" >"${SERVER_LOG}" 2>&1 &
+  info "Logs serveur: ${SERVER_LOG}"
+fi
 SERVER_PID=$!
 ok "Serveur lancé (PID ${SERVER_PID})"
 sleep 0.2
 
 step "Epicatch"
-printf "%sAstuce:%s logs détaillés avec %sEPIC_VERBOSE=1%s\n" "${_DIM}" "${_RESET}" "${_BOLD}" "${_RESET}"
+printf "%sAstuce:%s EPIC_INTERACTIVE=1 (mode clavier) | EPIC_STEP_MAPS=1 (réaffiche la carte) | EPIC_VERBOSE=1 (logs)\n" "${_DIM}" "${_RESET}"
 ./"${EPICATCH_EXEC}"
 
 step "Epifight"

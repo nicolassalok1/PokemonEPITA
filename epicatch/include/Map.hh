@@ -39,7 +39,7 @@ public:
 	int getMaxMoves() const;
 
 	void print(bool showLegend = true) const;
-	void printWithPath(const std::vector<Position> &path, bool showLegend = true) const;
+	void printWithPath(const std::vector<Position> &path, bool showLegend = true, const Position *playerPos = nullptr) const;
 
 	int getWidth() const;
 	int getHeight() const;
