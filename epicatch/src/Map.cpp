@@ -10,7 +10,7 @@
 #include <string_view>
 
 namespace {
-constexpr std::string_view kEmojiGrass = "🌿";
+constexpr std::string_view kEmojiGrass = "·";
 constexpr std::string_view kEmojiBlock = "🧱";
 constexpr std::string_view kEmojiWater = "🌊";
 constexpr std::string_view kEmojiDeepWater = "🌀";
@@ -147,7 +147,9 @@ void Map::print(bool showLegend) const {
 	for (int y = 0; y < getHeight(); ++y) {
 		std::cout << std::setw(2) << y << " ";
 		for (int x = 0; x < getWidth(); ++x) {
-			std::cout << tileEmoji(grid[y][x]) << " ";
+			const Tile& tile = grid[y][x];
+			std::cout << tileEmoji(tile);
+			std::cout << ((tile.type == TileType::GRASS) ? "  " : " ");
 		}
 		std::cout << "\n";
 	}
@@ -173,7 +175,9 @@ void Map::printWithPath(const std::vector<Position> &path, bool showLegend, cons
 				std::cout << kEmojiPath << " ";
 				continue;
 			}
-			std::cout << tileEmoji(grid[y][x]) << " ";
+			const Tile& tile = grid[y][x];
+			std::cout << tileEmoji(tile);
+			std::cout << ((tile.type == TileType::GRASS) ? "  " : " ");
 		}
 		std::cout << "\n";
 	}
