@@ -1,22 +1,26 @@
+#include "../include/CombatInterface.hh"
 #include "../include/Map.hh"
+#include "../include/Move.hh"
+#include "../include/NetworkClient.hh"
 #include "../include/PathFinder.hh"
 #include "../include/Player.hh"
-#include "../include/Move.hh"
-#include "../include/CombatInterface.hh"
 #include "../include/TemplateLoader.hh"
-#include "../include/NetworkClient.hh"
 
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <map>
+#include <sstream>
 #include <string>
 #include <vector>
-#include <algorithm>
 
-
-// Conversion d’un déplacement (dx, dy) en direction texte
-std::string directionFromDelta(const Position &from, const Position &to) {
-
-    int dx = to.x - from.x;
-    int dy = to.y - from.y;
+// Conversion d'un déplacement (dx, dy) en direction texte
+static std::string directionFromDelta(const Position& from, const Position& to) {
+    const int dx = to.x - from.x;
+    const int dy = to.y - from.y;
 
     if (dx >= 1 && dy == 0) return "R";
     if (dx <= -1 && dy == 0) return "L";
@@ -26,54 +30,78 @@ std::string directionFromDelta(const Position &from, const Position &to) {
     return "WAIT";
 }
 
-static std::map<std::string, std::vector<std::pair<int, int>>> getTeams (std::string teamFile){
+static bool isVerbose() {
+    const char* value = std::getenv("EPIC_VERBOSE");
+    if (!value) return false;
+
+    std::string s(value);
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s == "1" || s == "true" || s == "yes" || s == "on";
+}
+
+static bool isDigits(const std::string& s) {
+    return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
+}
+
+static std::map<std::string, std::vector<std::pair<int, int>>> getTeams(const std::string& teamFile) {
     std::ifstream f(teamFile);
     std::map<std::string, std::vector<std::pair<int, int>>> teams;
+
     std::string line;
     while (std::getline(f, line)) {
         if (line.empty()) continue;
-        size_t first_comma = line.find(',');
-        if (first_comma == std::string::npos) continue;
 
-        std::string login = line.substr(0, first_comma);
-        std::string rest = line.substr(first_comma + 1);
+        const size_t firstComma = line.find(',');
+        if (firstComma == std::string::npos) continue;
+
+        const std::string login = line.substr(0, firstComma);
+        const std::string rest = line.substr(firstComma + 1);
+
+        if (login == "login") continue; // header
 
         std::stringstream ss(rest);
         std::string entry;
         while (std::getline(ss, entry, ',')) {
-            size_t sep = entry.find(':');
+            const size_t sep = entry.find(':');
             if (sep == std::string::npos) continue;
+
+            const std::string idStr = entry.substr(0, sep);
+            const std::string lvlStr = entry.substr(sep + 1);
+            if (!isDigits(idStr) || !isDigits(lvlStr)) continue;
+
             try {
-                int id = std::stoi(entry.substr(0, sep));
-                int lvl = std::stoi(entry.substr(sep + 1));
+                const int id = std::stoi(idStr);
+                const int lvl = std::stoi(lvlStr);
                 teams[login].emplace_back(id, lvl);
             } catch (...) {
-                std::cerr << "[WARN] Entrée invalide ignorée: " << entry << std::endl;
+                if (isVerbose()) {
+                    std::cerr << "[WARN] Entrée invalide ignorée: " << entry << '\n';
+                }
             }
         }
     }
+
     return teams;
 }
 
-
-
 int main() {
-
-    std::string ip = "127.0.0.1";
-    int port = 8080;
+    const std::string ip = "127.0.0.1";
+    const int port = 8080;
 
     NetworkClient client(ip, port);
+    (void)client;
 
-    std::string dataPath = "./given_files/data/";
-    std::string attacksFile = dataPath + "attacks.csv";
-    std::string pokemonsFile = dataPath + "pokemons.csv";
-    std::string typesFile = dataPath + "type.csv";
-    std::string teamFile = dataPath + "pokemons_per_player.csv";
-    std::string mapFile = dataPath + "map.csv";
+    const std::string dataPath = "./given_files/data/";
+    const std::string attacksFile = dataPath + "attacks.csv";
+    const std::string pokemonsFile = dataPath + "pokemons.csv";
+    const std::string typesFile = dataPath + "type.csv";
+    const std::string teamFile = dataPath + "pokemons_per_player.csv";
+    const std::string mapFile = dataPath + "map.csv";
 
     AttackDatabase atkDB;
     if (!atkDB.load(attacksFile)) {
-        std::cerr << "Erreur de chargement des attaques." << std::endl;
+        std::cerr << "Erreur de chargement des attaques.\n";
         return 1;
     }
 
@@ -81,95 +109,97 @@ int main() {
 
     TypeMatrix typeMatrix;
     if (!typeMatrix.load(typesFile)) {
-        std::cerr << "Erreur chargement type.csv" << std::endl;
+        std::cerr << "Erreur chargement type.csv\n";
         return 1;
     }
 
-    auto teams = getTeams(teamFile);
+    const auto teams = getTeams(teamFile);
+    const std::string playerLogin = "nicolas.pelletier";
 
-    std::string playerLogin = "nicolas.pelletier";
+    std::cout << "=== EPICATCH ===\n";
+    std::cout << "Joueur : " << playerLogin << '\n';
+    std::cout << "Logs : " << (isVerbose() ? "verbose (EPIC_VERBOSE=1)" : "normal") << "\n\n";
 
-    std::cerr << "[DEBUG] Taille équipe joueur: " << teams[playerLogin].size() << std::endl;
+    std::vector<std::pair<int, int>> team;
+    const auto itTeam = teams.find(playerLogin);
+    if (itTeam != teams.end()) {
+        team = itTeam->second;
+    }
 
-    for (const auto &p : teams[playerLogin]) {
-        auto it = std::find_if(
-            pokedex.begin(), pokedex.end(),
-            [&p](const Pokemon& pt) {
-                return pt.id == p.first;
-            }
-        );
+    std::cout << "Équipe (" << team.size() << " Pokémon) :\n";
+    for (const auto& p : team) {
+        auto it = std::find_if(pokedex.begin(), pokedex.end(),
+                               [&p](const Pokemon& pt) { return pt.id == p.first; });
 
         if (it != pokedex.end()) {
-            std::cerr << "[DEBUG]  " << playerLogin
-                      << " a Pokémon: " << it->name
-                      << " (id=" << it->id
-                      << ", lvl=" << p.second << ")" << std::endl;
+            std::cout << "  - " << std::left << std::setw(14) << it->name << " lvl " << std::setw(2) << p.second
+                      << " (id " << it->id << ")\n";
         } else {
-            std::cerr << "[WARN] ID " << p.first << " introuvable dans le pokedex." << std::endl;
+            std::cout << "  - [ID " << p.first << "] introuvable dans le pokedex (lvl " << p.second << ")\n";
         }
     }
 
-
     Map map(mapFile);
 
-    int startX = map.getStartX();
-    int startY = map.getStartY();
+    const int startX = map.getStartX();
+    const int startY = map.getStartY();
 
     PathFinder pathFinder(map);
     Player player(startX, startY);
 
     std::vector<Position> route;
     route.push_back(Position{player.getX(), player.getY()});
-    std::cout << "Carte du labyrinthe :\n";
-    map.print();
-    auto pokemons = map.getAllPokemonPositions();
 
+    std::cout << "\n🗺️  Carte du labyrinthe :\n";
+    map.print(true);
+
+    const auto pokemons = map.getAllPokemonPositions();
+    std::cout << "\n🎯 Objectif : capturer " << pokemons.size() << " Pokémon.\n";
+
+    size_t targetIndex = 0;
     for (const auto& target : pokemons) {
+        ++targetIndex;
 
-        std::cerr << "[INFO] Nouveau Pokémon ciblé en position ("
-                  << target.first << ", " << target.second << ")" << std::endl;
+        std::cout << "\n🎯 Cible " << targetIndex << "/" << pokemons.size() << " : (" << target.first << ", "
+                  << target.second << ")\n";
 
         std::vector<Position> path =
             pathFinder.findPath(player.getX(), player.getY(), target.first, target.second);
 
         if (path.empty()) {
-            std::cerr << "[WARN] Aucun chemin trouvé vers (" << target.first
-                      << ", " << target.second << "). Passage au suivant." << std::endl;
+            std::cout << "⚠️  Aucun chemin trouvé. Passage au suivant.\n";
             continue;
         }
 
-        std::cerr << "[INFO] Chemin trouvé (" << path.size() << " étapes). Déplacement du joueur..." << std::endl;
+        std::cout << "🧭 Chemin trouvé : " << path.size() << " étape(s).\n";
 
         for (const Position& next : path) {
-            Position current{ player.getX(), player.getY() };
-            std::string dir = directionFromDelta(current, next);
+            const Position current{player.getX(), player.getY()};
+            const std::string dir = directionFromDelta(current, next);
             player.move(dir);
-            route.push_back(Position{ player.getX(), player.getY() });
+            route.push_back(Position{player.getX(), player.getY()});
         }
 
-        map.printWithPath(route);
+        map.printWithPath(route, false);
 
-        std::cerr << "[INFO] Position finale atteinte : ("
-                  << player.getX() << "," << player.getY() << "). Déclenchement du combat..." << std::endl;  //TODO si un pokemon est sur la route alors ccombattre
+        std::cout << "📍 Position atteinte : (" << player.getX() << "," << player.getY() << "). ⚔️  Combat !\n";
 
         std::vector<Pokemon> mesPokemons;
+        mesPokemons.reserve(team.size());
 
-        for (const auto& data : teams[playerLogin]) {
-            int pokemonId    = data.first;
-            int pokemonLevel = data.second;
-
-            Pokemon monPokemon = makePokemon(pokemonId, pokemonLevel, pokedex);
-            mesPokemons.push_back(monPokemon);
+        for (const auto& data : team) {
+            const int pokemonId = data.first;
+            const int pokemonLevel = data.second;
+            mesPokemons.push_back(makePokemon(pokemonId, pokemonLevel, pokedex));
         }
 
-        CombatInterface::resolveBattleIfNeeded(player, map, mesPokemons, pokedex, atkDB, typeMatrix, playerLogin);
-        std::cerr << "[INFO] Combat terminé à la position ("
-                  << player.getX() << "," << player.getY() << ")." << std::endl;
+        std::string loginForBattle = playerLogin;
+        CombatInterface::resolveBattleIfNeeded(player, map, mesPokemons, pokedex, atkDB, typeMatrix, loginForBattle);
+        std::cout << "✅ Combat terminé à la position (" << player.getX() << "," << player.getY() << ").\n";
     }
 
-
-    int goalX = -1, goalY = -1;
-
+    int goalX = -1;
+    int goalY = -1;
     for (int y = 0; y < map.getHeight(); ++y) {
         for (int x = 0; x < map.getWidth(); ++x) {
             if (map.getTile(x, y).type == TileType::END) {
@@ -179,19 +209,19 @@ int main() {
         }
     }
 
-    std::vector<Position> path =
-    pathFinder.findPath(player.getX(), player.getY(), goalX, goalY);
-
-    for (const Position& next : path) {
-        Position current{ player.getX(), player.getY() };
-        std::string dir = directionFromDelta(current, next);
-        player.move(dir);
-        route.push_back(Position{ player.getX(), player.getY() });
+    if (goalX != -1 && goalY != -1) {
+        std::vector<Position> path = pathFinder.findPath(player.getX(), player.getY(), goalX, goalY);
+        for (const Position& next : path) {
+            const Position current{player.getX(), player.getY()};
+            const std::string dir = directionFromDelta(current, next);
+            player.move(dir);
+            route.push_back(Position{player.getX(), player.getY()});
+        }
     }
 
-    std::cout << "Vous avez vaincu tous les Pokémons de la carte, voici le chemin parcouru :\n";
-    map.printWithPath(route);
-
+    std::cout << "\n🏁 Tous les Pokémon de la carte ont été vaincus.\n";
+    std::cout << "Chemin parcouru :\n";
+    map.printWithPath(route, true);
 
     return 0;
 }

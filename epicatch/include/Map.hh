@@ -1,9 +1,9 @@
 #ifndef MAP_HH
 #define MAP_HH
 
-#include <vector>
 #include <string>
 #include <tuple>
+#include <vector>
 
 enum class TileType { GRASS, WATER, DEEPWATER, BLOCK, POKEMON, CAVERN, END };
 
@@ -38,8 +38,8 @@ public:
 	int getSize() const;
 	int getMaxMoves() const;
 
-	void print() const;
-	void printWithPath(const std::vector<Position> &path) const;
+	void print(bool showLegend = true) const;
+	void printWithPath(const std::vector<Position> &path, bool showLegend = true) const;
 
 	int getWidth() const;
 	int getHeight() const;

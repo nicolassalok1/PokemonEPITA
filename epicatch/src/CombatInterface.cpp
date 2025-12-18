@@ -1,116 +1,258 @@
 #include "../include/CombatInterface.hh"
-#include "../include/TemplateLoader.hh"
-#include "../include/BattleState.hh"
-#include "../include/NetworkClient.hh"
+
 #include "../include/AI.hh"
+#include "../include/BattleState.hh"
+#include "../include/TemplateLoader.hh"
 
 #include <algorithm>
-#include <fstream>
-#include <iostream>
+#include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <vector>
 
-CombatInterface::CombatInterface() {
-    std::srand(static_cast<unsigned int>(std::time(nullptr)));
+namespace {
+bool isVerbose() {
+	const char* value = std::getenv("EPIC_VERBOSE");
+	if (!value) return false;
+
+	std::string s(value);
+	std::transform(s.begin(), s.end(), s.begin(),
+	               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return s == "1" || s == "true" || s == "yes" || s == "on";
 }
+
+int recommendedAttackId(const Pokemon& pokemon, const AttackDatabase& atkDB) {
+	if (pokemon.attacks.empty()) return -1;
+
+	int bestId = pokemon.attacks.front();
+	int bestScore = std::numeric_limits<int>::min();
+
+	for (int atkId : pokemon.attacks) {
+		const Attack& atk = atkDB.get(atkId);
+		int score = atk.power;
+
+		if (atk.category == Category::PHYSICAL || atk.category == Category::SPECIAL) {
+			score += 100000;
+		}
+		if (atk.id == -1) {
+			score = std::numeric_limits<int>::min();
+		}
+
+		if (score > bestScore) {
+			bestScore = score;
+			bestId = atkId;
+		}
+	}
+
+	return bestId;
+}
+
+std::string hpBar(int hp, int maxHp, int width = 12) {
+	if (width <= 0) return {};
+	if (maxHp <= 0) return std::string(static_cast<size_t>(width), '?');
+
+	const int clamped = std::max(0, std::min(hp, maxHp));
+	const int filled = (clamped * width) / maxHp;
+	const int empty = width - filled;
+
+	return std::string(static_cast<size_t>(filled), '=') + std::string(static_cast<size_t>(empty), '-');
+}
+
+void printState(const Pokemon& player, int playerMaxHp, const Pokemon& enemy, int enemyMaxHp) {
+	std::cout << "État : " << player.name << " [" << hpBar(player.hp, playerMaxHp) << "] " << player.hp << "/"
+	          << playerMaxHp << "  |  " << enemy.name << " [" << hpBar(enemy.hp, enemyMaxHp) << "] " << enemy.hp << "/"
+	          << enemyMaxHp << "\n";
+}
+
+int promptPlayerAttackId(const Pokemon& monPokemon, const AttackDatabase& atkDB) {
+	static bool autoMode = false;
+	static int cachedAutoAttackId = -1;
+
+	if (autoMode) return cachedAutoAttackId;
+
+	while (true) {
+		std::cout << "\nChoisissez une attaque :\n";
+		for (size_t i = 0; i < monPokemon.attacks.size(); ++i) {
+			const int atkId = monPokemon.attacks[i];
+			const Attack& a = atkDB.get(atkId);
+			std::cout << "  " << (i + 1) << ") " << a.name << " [" << a.type << "] (id " << a.id << ", puissance "
+			          << a.power << ")\n";
+		}
+
+		std::cout << "Votre choix (id ou 1-" << monPokemon.attacks.size() << ") : " << std::flush;
+
+		int input = -1;
+		if (!(std::cin >> input)) {
+			if (std::cin.eof()) {
+				autoMode = true;
+				cachedAutoAttackId = recommendedAttackId(monPokemon, atkDB);
+				const Attack& a = atkDB.get(cachedAutoAttackId);
+				std::cout << "\n⚠️  Entrée indisponible (stdin fermé) — mode auto : " << a.name << " (id " << a.id << ")\n";
+				return cachedAutoAttackId;
+			}
+
+			std::cin.clear();
+			std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+			std::cout << "⚠️  Merci d'entrer un nombre.\n";
+			continue;
+		}
+
+		int attackId = -1;
+		if (std::find(monPokemon.attacks.begin(), monPokemon.attacks.end(), input) != monPokemon.attacks.end()) {
+			attackId = input;
+		} else if (input >= 1 && input <= static_cast<int>(monPokemon.attacks.size())) {
+			attackId = monPokemon.attacks[static_cast<size_t>(input - 1)];
+		}
+
+		const Attack& a = atkDB.get(attackId);
+		if (a.id == -1) {
+			std::cout << "⚠️  Choix invalide.\n";
+			continue;
+		}
+
+		return attackId;
+	}
+}
+
+enum class BattleOutcome { Victory, Defeat, Timeout };
+
+BattleOutcome runBattle(Pokemon& monPokemon, Pokemon& pokemonAdverse, AttackDatabase& atkDB, TypeMatrix& typeMatrix) {
+	const int maxTurns = 200;
+	const int noProgressLimit = 30;
+
+	const int playerMaxHp = monPokemon.hp;
+	const int enemyMaxHp = pokemonAdverse.hp;
+
+	BattleState state;
+	state.activePlayer = 0;
+	state.activeEnemy = 0;
+
+	AI ai(atkDB, typeMatrix);
+
+	std::cout << "\n⚔️  " << monPokemon.name << " affronte " << pokemonAdverse.name << " !\n";
+	printState(monPokemon, playerMaxHp, pokemonAdverse, enemyMaxHp);
+
+	int noProgressTurns = 0;
+	for (int turn = 1; turn <= maxTurns && monPokemon.hp > 0 && pokemonAdverse.hp > 0; ++turn) {
+		const int beforePlayerHp = monPokemon.hp;
+		const int beforeEnemyHp = pokemonAdverse.hp;
+
+		state.playerPokemon = monPokemon;
+		state.enemyPokemon = pokemonAdverse;
+
+		const int enemyAttackId = ai.chooseAttack(state);
+		const Attack& enemyAtk = atkDB.get(enemyAttackId);
+
+		applyAttack(enemyAtk, pokemonAdverse, monPokemon, typeMatrix);
+		std::cout << "🤖 " << pokemonAdverse.name << " utilise " << enemyAtk.name << " (" << enemyAtk.type << ")\n";
+		printState(monPokemon, playerMaxHp, pokemonAdverse, enemyMaxHp);
+
+		if (monPokemon.hp <= 0) return BattleOutcome::Defeat;
+
+		const int playerAttackId = promptPlayerAttackId(monPokemon, atkDB);
+		const Attack& playerAtk = atkDB.get(playerAttackId);
+		if (playerAtk.id == -1) {
+			std::cout << "\n⚠️  Aucune attaque valide. Fin du combat.\n";
+			return BattleOutcome::Timeout;
+		}
+
+		applyAttack(playerAtk, monPokemon, pokemonAdverse, typeMatrix);
+		std::cout << "🧑 " << monPokemon.name << " utilise " << playerAtk.name << " (" << playerAtk.type << ")\n";
+
+		if (pokemonAdverse.hp <= 0) {
+			printState(monPokemon, playerMaxHp, pokemonAdverse, enemyMaxHp);
+			return BattleOutcome::Victory;
+		}
+
+		printState(monPokemon, playerMaxHp, pokemonAdverse, enemyMaxHp);
+
+		if (monPokemon.hp == beforePlayerHp && pokemonAdverse.hp == beforeEnemyHp) {
+			++noProgressTurns;
+		} else {
+			noProgressTurns = 0;
+		}
+		if (noProgressTurns >= noProgressLimit) {
+			std::cout << "\n⏱️  Combat interrompu : aucun changement de PV depuis " << noProgressLimit << " tours.\n";
+			return BattleOutcome::Timeout;
+		}
+	}
+
+	if (monPokemon.hp > 0 && pokemonAdverse.hp > 0) {
+		std::cout << "\n⏱️  Combat interrompu : limite de " << maxTurns << " tours atteinte.\n";
+		return BattleOutcome::Timeout;
+	}
+
+	return (pokemonAdverse.hp <= 0) ? BattleOutcome::Victory : BattleOutcome::Defeat;
+}
+
+void recordCaptureAndLevelUp(const std::string& playerLogin, int capturedPokemonId) {
+	const std::string inputPath = "./given_files/data/pokemons_per_player.csv";
+	const std::string tempPath = "./given_files/data/pokemons_per_player.tmp";
+
+	std::ifstream infile(inputPath);
+	if (!infile) throw std::runtime_error("Impossible d'ouvrir le fichier original.");
+
+	std::ofstream tempfile(tempPath);
+	if (!tempfile) throw std::runtime_error("Impossible de créer le fichier temporaire.");
+
+	std::string line;
+	bool updated = false;
+
+	while (std::getline(infile, line)) {
+		if (line.empty()) continue;
+
+		const size_t firstComma = line.find(',');
+		if (firstComma == std::string::npos) {
+			tempfile << line << "\n";
+			continue;
+		}
+
+		const std::string login = line.substr(0, firstComma);
+		const std::string rest = line.substr(firstComma + 1);
+
+		if (login == playerLogin) {
+			tempfile << login;
+
+			std::stringstream ss(rest);
+			std::string entry;
+			while (std::getline(ss, entry, ',')) {
+				const size_t sep = entry.find(':');
+				if (sep == std::string::npos) continue;
+
+				const int id = std::stoi(entry.substr(0, sep));
+				int lvl = std::stoi(entry.substr(sep + 1));
+				++lvl;
+				tempfile << "," << id << ":" << lvl;
+			}
+
+			tempfile << "," << capturedPokemonId << ":1\n";
+			updated = true;
+		} else {
+			tempfile << line << "\n";
+		}
+	}
+
+	if (!updated) {
+		tempfile << playerLogin << "," << capturedPokemonId << ":1\n";
+	}
+
+	infile.close();
+	tempfile.close();
+
+	std::remove(inputPath.c_str());
+	std::rename(tempPath.c_str(), inputPath.c_str());
+}
+} // namespace
+
+CombatInterface::CombatInterface() { std::srand(static_cast<unsigned int>(std::time(nullptr))); }
 
 CombatInterface::~CombatInterface() = default;
-
-void updatePlayerTeam(const std::string& playerLogin, int newId) {
-    std::ifstream infile("./given_files/data/pokemons_per_player.csv");
-    std::ofstream tempfile("./given_files/data/pokemons_per_player.tmp");
-
-    std::string line;
-    while (std::getline(infile, line)) {
-        if (line.empty()) continue;
-
-        size_t first_comma = line.find(',');
-        if (first_comma == std::string::npos) continue;
-
-        std::string login = line.substr(0, first_comma);
-        std::string rest = line.substr(first_comma + 1);
-
-        std::vector<std::string> entries;
-        std::stringstream ss(rest);
-        std::string token;
-        while (std::getline(ss, token, ',')) {
-            entries.push_back(token);
-        }
-
-        if (login == playerLogin) {
-            tempfile << login;
-
-            for (std::string& e : entries) {
-                size_t sep = e.find(':');
-                int id = std::stoi(e.substr(0, sep));
-                int lvl = std::stoi(e.substr(sep + 1)) + 1;
-                tempfile << "," << id << ":" << lvl;
-            }
-
-            // Ajouter le nouveau Pokémon capturé
-            tempfile << "," << newId << ":1\n";
-        } else {
-            tempfile << line << "\n";
-        }
-    }
-
-    infile.close();
-    tempfile.close();
-
-    std::remove("./given_files/data/pokemons_per_player.csv");
-    std::rename("./given_files/data/pokemons_per_player.tmp",
-                "./given_files/data/pokemons_per_player.csv");
-}
-
-bool COMBAAAAAAAT(Pokemon& monPokemon, Pokemon& pokemonAdverse, AttackDatabase& atkDB, TypeMatrix& typeMatrix) {
-
-    BattleState state;
-
-    state.enemyPokemon = pokemonAdverse;
-    state.playerPokemon = monPokemon;
-    state.activePlayer = 0;
-    state.activeEnemy = 0;
-
-    AI ai(atkDB, typeMatrix);
-
-    while (monPokemon.hp > 0 && pokemonAdverse.hp > 0) {
-        int enemyAttackId = ai.chooseAttack(state);
-        const Attack &enemyAtk = atkDB.get(enemyAttackId);
-
-        applyAttack(enemyAtk, pokemonAdverse, monPokemon, typeMatrix);
-        std::cout << "[IA] Utilise: " << enemyAtk.name << " (" << enemyAtk.type << ")" << std::endl;
-
-        std::cout << std::endl << "[État] " << monPokemon.name << " HP=" << monPokemon.hp
-          << " | " << pokemonAdverse.name << " HP=" << pokemonAdverse.hp << std::endl << std::endl;
-
-        if (monPokemon.hp <= 0) {
-          return false;
-        }
-
-        std::cout << "[CHOIX] Attaques disponibles pour " << monPokemon.name << ":\n";
-        for (int atkId : monPokemon.attacks) {
-            const Attack &a = atkDB.get(atkId);
-            std::cout << "- ID " << a.id << ": " << a.name << " (" << a.type << ")" << std::endl;
-        }
-
-        int playerAttackId;
-
-        std::cout << "[CHOIX] Entrez l'ID de l'attaque à utiliser: ";
-        std::cin >> playerAttackId;
-
-        const Attack &playerAtk = atkDB.get(playerAttackId);
-
-        applyAttack(playerAtk, monPokemon, pokemonAdverse, typeMatrix);
-
-        if (pokemonAdverse.hp <= 0) {
-            return true;
-        }
-
-        std::cout << std::endl << "[État] " << monPokemon.name << " HP=" << monPokemon.hp
-                  << " | " << pokemonAdverse.name << " HP=" << pokemonAdverse.hp << std::endl << std::endl;
-    }
-    return true;
-}
 
 void CombatInterface::resolveBattleIfNeeded(Player& player,
                                             Map& map,
@@ -119,107 +261,54 @@ void CombatInterface::resolveBattleIfNeeded(Player& player,
                                             AttackDatabase& atkDB,
                                             TypeMatrix& typeMatrix,
                                             std::string& playerLogin) {
+	const Position pos{player.getX(), player.getY()};
+	if (isVerbose()) {
+		std::cout << "[DEBUG] Position du joueur : (" << pos.x << ", " << pos.y << ")\n";
+	}
 
-    Position pos{ player.getX(), player.getY() };
-    std::cout << "[DEBUG] Position du joueur : (" << pos.x << ", " << pos.y << ")" << std::endl;
+	Pokemon pokemonAdverse;
+	try {
+		pokemonAdverse = makePokemonFromScratch(pokedex);
+	} catch (const std::exception& e) {
+		std::cerr << "[ERROR] Erreur dans makePokemonFromScratch: " << e.what() << "\n";
+		return;
+	}
 
-    bool win = false;
-    Pokemon pokemonAdverse;
-    try {
-        pokemonAdverse = makePokemonFromScratch(pokedex);
-        std::cout << "[DEBUG] Nom du Pokemon ennemi = " << pokemonAdverse.name << ", HP = " << pokemonAdverse.hp << std::endl;
-    } catch (const std::exception& e) {
-        std::cerr << "[ERROR] Erreur dans makePokemonFromScratch: " << e.what() << std::endl;
-        return;
-    }
+	std::cout << "\n👾 Un " << pokemonAdverse.name << " sauvage apparaît ! (HP " << pokemonAdverse.hp << ")\n";
 
-    for (Pokemon& monPokemon : mesPokemons) {
+	bool win = false;
+	for (Pokemon& monPokemon : mesPokemons) {
+		if (monPokemon.hp <= 0) continue;
 
-        std::string monPokemonName = monPokemon.name;
-        std::string type = monPokemon.type;
+		std::cout << "\n➡️  Vous envoyez " << monPokemon.name << " (HP " << monPokemon.hp << ")\n";
+		const BattleOutcome outcome = runBattle(monPokemon, pokemonAdverse, atkDB, typeMatrix);
 
-        std::cout << "[DEBUG] Nom de mon Pokemon = " << monPokemon.name << ", HP = " << monPokemon.hp << std::endl << std::endl;
+		if (outcome == BattleOutcome::Victory) {
+			win = true;
+			std::cout << "\n🎉 Victoire contre " << pokemonAdverse.name << " !\n";
+			try {
+				recordCaptureAndLevelUp(playerLogin, pokemonAdverse.id);
+				std::cout << "✅ Capture enregistrée (+1 niveau sur votre équipe)\n";
+			} catch (const std::exception& e) {
+				std::cerr << "[ERROR] Erreur mise à jour CSV équipe : " << e.what() << "\n";
+			}
+			break;
+		}
 
-        // Combat
-        win = COMBAAAAAAAT(monPokemon, pokemonAdverse, atkDB, typeMatrix);
+		if (outcome == BattleOutcome::Timeout) {
+			std::cout << "\n🤝 Combat interrompu. Vous prenez la fuite.\n";
+			return;
+		}
 
-        if (win) {
-            std::cout << "[COMBAT] Victoire contre " << pokemonAdverse.name << " !" << std::endl;
+		std::cout << "💥 " << monPokemon.name << " est K.O.\n";
+	}
 
-            const std::string playerLogin = "nicolas.pelletier";
-            const std::string inputPath = "./given_files/data/pokemons_per_player.csv";
-            const std::string tempPath = "./given_files/data/pokemons_per_player.tmp";
+	if (!win) {
+		std::cout << "\n❌ Défaite contre " << pokemonAdverse.name << ". Retour au départ.\n";
+		player.resetPosition(map);
+		return;
+	}
 
-            try {
-                std::ifstream infile(inputPath);
-                if (!infile) throw std::runtime_error("Impossible d'ouvrir le fichier original.");
-
-                std::ofstream tempfile(tempPath);
-                if (!tempfile) throw std::runtime_error("Impossible de créer le fichier temporaire.");
-
-                std::string line;
-                bool updated = false;
-
-                while (std::getline(infile, line)) {
-                    if (line.empty()) continue;
-
-                    size_t first_comma = line.find(',');
-                    if (first_comma == std::string::npos) {
-                        tempfile << line << "\n"; // ligne invalide, la conserver telle quelle
-                        continue;
-                    }
-
-                    std::string login = line.substr(0, first_comma);
-                    std::string rest = line.substr(first_comma + 1);
-
-                    if (login == playerLogin) {
-                        tempfile << login;
-
-                        std::stringstream ss(rest);
-                        std::string entry;
-                        while (std::getline(ss, entry, ',')) {
-                            size_t sep = entry.find(':');
-                            if (sep == std::string::npos) continue;
-                            int id = std::stoi(entry.substr(0, sep));
-                            int lvl = std::stoi(entry.substr(sep + 1));
-                            ++lvl;  // montée de niveau
-                            tempfile << "," << id << ":" << lvl;
-                        }
-
-                        // ajout du nouveau Pokémon capturé (niveau 1)
-                        tempfile << "," << pokemonAdverse.id << ":1\n";
-                        updated = true;
-                    } else {
-                        tempfile << line << "\n";
-                    }
-                }
-
-                // Si le joueur n'existe pas encore, l'ajouter
-                if (!updated) {
-                    tempfile << playerLogin << "," << pokemonAdverse.id << ":1\n";
-                }
-
-                infile.close();
-                tempfile.close();
-
-                std::remove(inputPath.c_str());
-                std::rename(tempPath.c_str(), inputPath.c_str());
-
-                std::cout << "[DEBUG] Equipe mise à jour et capture enregistrée.\n";
-            } catch (const std::exception& e) {
-                std::cerr << "[ERROR] Erreur mise à jour CSV équipe : " << e.what() << "\n";
-            }
-            break;
-        }
-    }
-
-    if (!win) {
-        std::cout << "[COMBAT] Défaite contre " << pokemonAdverse.name << ". Retour au départ." << std::endl;
-        player.resetPosition(map);
-        return;
-    }
-
-    map.setTileType(pos.x, pos.y, TileType::GRASS);
-    std::cout << "[COMBAT] Pokemon vaincu. Case nettoyée." << std::endl;
+	map.setTileType(pos.x, pos.y, TileType::GRASS);
+	std::cout << "✨ Pokémon vaincu. Case nettoyée.\n";
 }
-

@@ -1,15 +1,32 @@
 #include "../include/NetworkClient.hh"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
-#include <cstring>
+
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #pragma comment(lib, "Ws2_32.lib")
 #else
-#include <unistd.h>
 #include <arpa/inet.h>
+#include <unistd.h>
 #endif
+
+namespace {
+bool isVerbose() {
+	const char* value = std::getenv("EPIC_VERBOSE");
+	if (!value) return false;
+
+	std::string s(value);
+	std::transform(s.begin(), s.end(), s.begin(),
+	               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return s == "1" || s == "true" || s == "yes" || s == "on";
+}
+} // namespace
 
 NetworkClient::NetworkClient(const std::string &ip, int port) {
 #ifdef _WIN32
@@ -37,27 +54,33 @@ NetworkClient::NetworkClient(const std::string &ip, int port) {
 }
 
 void NetworkClient::sendLogin(const std::string &login) {
-	std::string msg = login + "\n";
+	const std::string msg = login + "\n";
 	send(sockfd, msg.c_str(), msg.length(), 0);
-	std::cout << "[Client] Login envoyé: " << login << std::endl;
+	if (isVerbose()) {
+		std::cout << "[NET] Login envoyé: " << login << std::endl;
+	}
 }
 
 void NetworkClient::sendAttack(int attackId) {
-	std::string msg = std::to_string(attackId) + "\n";
+	const std::string msg = std::to_string(attackId) + "\n";
 	send(sockfd, msg.c_str(), msg.length(), 0);
-	std::cout << "[Client] Attaque envoyée: " << msg;
+	if (isVerbose()) {
+		std::cout << "[NET] Attaque envoyée: " << msg;
+	}
 }
 
 int NetworkClient::receiveAttack() {
 	char buffer[1024];
 	memset(buffer, 0, sizeof(buffer));
-	int bytes = recv(sockfd, buffer, sizeof(buffer) - 1, 0);
+	const int bytes = recv(sockfd, buffer, sizeof(buffer) - 1, 0);
 	if (bytes <= 0) {
-		std::cerr << "[Client] Erreur de réception." << std::endl;
+		std::cerr << "[NET] Erreur de réception." << std::endl;
 		return -1;
 	}
-	int received = std::stoi(std::string(buffer));
-	std::cout << "[Client] Attaque reçue: " << received << std::endl;
+	const int received = std::stoi(std::string(buffer));
+	if (isVerbose()) {
+		std::cout << "[NET] Attaque reçue: " << received << std::endl;
+	}
 	return received;
 }
 
