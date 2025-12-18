@@ -76,7 +76,7 @@ ok "Serveur lancé (PID ${SERVER_PID})"
 sleep 0.2
 
 step "Epicatch"
-printf "%sAstuce:%s EPIC_VERBOSE=1 (logs) | EPIC_STEP_MAPS=1 (réaffiche la carte)\n" "${_DIM}" "${_RESET}"
+printf "%sAstuce:%s logs détaillés avec %sEPIC_VERBOSE=1%s\n" "${_DIM}" "${_RESET}" "${_BOLD}" "${_RESET}"
 ./"${EPICATCH_EXEC}"
 
 step "Epifight"

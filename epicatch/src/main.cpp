@@ -30,8 +30,8 @@ static std::string directionFromDelta(const Position& from, const Position& to) 
     return "WAIT";
 }
 
-static bool envIsTruthy(const char* name) {
-    const char* value = std::getenv(name);
+static bool isVerbose() {
+    const char* value = std::getenv("EPIC_VERBOSE");
     if (!value) return false;
 
     std::string s(value);
@@ -39,10 +39,6 @@ static bool envIsTruthy(const char* name) {
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s == "1" || s == "true" || s == "yes" || s == "on";
 }
-
-static bool isVerbose() { return envIsTruthy("EPIC_VERBOSE"); }
-
-static bool showStepMaps() { return envIsTruthy("EPIC_STEP_MAPS"); }
 
 static bool isDigits(const std::string& s) {
     return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
@@ -184,9 +180,7 @@ int main() {
             route.push_back(Position{player.getX(), player.getY()});
         }
 
-        if (showStepMaps()) {
-            map.printWithPath(route, false);
-        }
+        map.printWithPath(route, false);
 
         std::cout << "📍 Position atteinte : (" << player.getX() << "," << player.getY() << "). ⚔️  Combat !\n";
 
